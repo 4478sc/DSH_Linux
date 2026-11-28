@@ -411,6 +411,14 @@ jobs:
           & "${{ steps.smoke-venv-windows.outputs.python }}" -I "$env:GITHUB_WORKSPACE\python\sdk\tests\run_installed_commands.py"
           if ($LASTEXITCODE -ne 0) { throw "Installed-wheel native command tests failed with exit code $LASTEXITCODE" }
 
+      - name: Refuse live API tests outside the canonical main branch
+        if: >-
+          inputs.live
+          && (github.repository != '4478sc/DSH_Linux' || github.ref != 'refs/heads/main')
+        run: |
+          echo "::error::inputs.live requires 4478sc/DSH_Linux at refs/heads/main; this run is ${{ github.repository }}@${{ github.ref }}."
+          exit 1
+
       - name: Record that live API tests are disabled
         if: inputs.ci && !inputs.live
         run: echo "::notice::Live DeepSeek API tests are disabled for this run (inputs.live is false); the offline wheel build, clean install, smoke and pytest checks are unaffected."
@@ -418,7 +426,8 @@ jobs:
       - name: Preflight installed-wheel real API test (POSIX)
         if: >-
           inputs.live
-          && github.ref_protected
+          && github.repository == '4478sc/DSH_Linux'
+          && github.ref == 'refs/heads/main'
           && runner.os != 'Windows'
           && (github.event_name != 'pull_request'
               || !(github.event.pull_request.head.repo.fork
@@ -435,7 +444,8 @@ jobs:
       - name: Preflight installed-wheel real API test (Windows)
         if: >-
           inputs.live
-          && github.ref_protected
+          && github.repository == '4478sc/DSH_Linux'
+          && github.ref == 'refs/heads/main'
           && runner.os == 'Windows'
           && (github.event_name != 'pull_request'
               || !(github.event.pull_request.head.repo.fork
@@ -451,7 +461,8 @@ jobs:
       - name: Run installed-wheel real API black-box test (POSIX)
         if: >-
           inputs.live
-          && github.ref_protected
+          && github.repository == '4478sc/DSH_Linux'
+          && github.ref == 'refs/heads/main'
           && runner.os != 'Windows'
           && (github.event_name != 'pull_request'
               || !(github.event.pull_request.head.repo.fork
@@ -472,7 +483,8 @@ jobs:
       - name: Run installed-wheel real API black-box test (Windows)
         if: >-
           inputs.live
-          && github.ref_protected
+          && github.repository == '4478sc/DSH_Linux'
+          && github.ref == 'refs/heads/main'
           && runner.os == 'Windows'
           && (github.event_name != 'pull_request'
               || !(github.event.pull_request.head.repo.fork

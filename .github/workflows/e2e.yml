@@ -106,6 +106,13 @@ jobs:
       # absent, so a missing/misconfigured secret would otherwise pass as
       # "all skipped". This job only runs on trusted events (the `if:` above
       # excludes keyless PRs), so the secret MUST be present — fail loudly if not.
+      - name: Require the canonical repository main branch
+        if: >-
+          github.repository != '4478sc/DSH_Linux' || github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::The live E2E suite only runs for 4478sc/DSH_Linux at refs/heads/main; this run is ${{ github.repository }}@${{ github.ref }}."
+          exit 1
+
       - name: Preflight (require DEEPSEEK_API_KEY)
         env:
           # Repo secret DEEPSEEK_API_KEY_EXTERNAL holds the external-API key;

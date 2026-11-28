@@ -218,7 +218,8 @@ describe('CI workflow', () => {
     for (const step of liveSteps) {
       const condition = String(step.if)
       expect(condition, String(step.name)).toContain('inputs.live')
-      expect(condition, String(step.name)).toContain('github.ref_protected')
+      expect(condition, String(step.name)).toContain("github.repository == '4478sc/DSH_Linux'")
+      expect(condition, String(step.name)).toContain("github.ref == 'refs/heads/main'")
       expect(condition, String(step.name)).not.toContain('inputs.ci')
     }
     const preflights = liveSteps.filter(step => /Preflight/.test(String(step.name)))
@@ -232,8 +233,15 @@ describe('CI workflow', () => {
     expect(pythonRuntime.with).toMatchObject({ ci: true, live: false })
 
     // The live E2E suite never executes pull-request code.
-    expect(workflowJob(loadWorkflow('.github/workflows/e2e.yml'), 'e2e').if)
-      .toBe("github.event_name != 'pull_request'")
+    const e2e = workflowJob(loadWorkflow('.github/workflows/e2e.yml'), 'e2e')
+    expect(e2e.if).toBe("github.event_name != 'pull_request'")
+    const e2eSteps = (e2e.steps as any[]).filter(isRecord)
+    const guard = e2eSteps.find(step => step.name === 'Require the canonical repository main branch')
+    expect(guard?.if).toContain("github.repository != '4478sc/DSH_Linux'")
+    expect(String(guard?.run)).toContain('exit 1')
+    const builderGuard = steps.find(step => step.name === 'Refuse live API tests outside the canonical main branch')
+    expect(builderGuard?.if).toContain("github.repository != '4478sc/DSH_Linux'")
+    expect(String(builderGuard?.run)).toContain('exit 1')
   })
 
   it('prepares confinement before Node compatibility smokes', () => {
