@@ -64,7 +64,7 @@ export async function pullRequestSnapshot(number, includeProject = true) {
   snapshot.reviewCount = reviews.length
   if (!requiresPullRequestPolicy(snapshot)) return snapshot
   Object.assign(snapshot, await resolvingReferencesSnapshot(number, pull))
-  if (includeProject) {
+  if (includeProject && config.projectsEnabled !== false) {
     for (const issueNumber of snapshot.references.resolving) {
       const context = await projectContext(issueNumber)
       snapshot.issues.get(issueNumber).priority = context.item?.priorityValue?.name ?? null

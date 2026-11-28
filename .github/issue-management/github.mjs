@@ -92,6 +92,9 @@ export async function issueSnapshot(number, status = undefined) {
  * @returns {Promise<object>} Project, Issue, fields, optional item, and status actor; never writes.
  */
 export async function projectContext(number, includeStatusActor = false, includeStartDate = false) {
+  if (config.projectsEnabled === false) {
+    throw new Error('Project tracking is disabled for this repository (projectsEnabled=false in .github/issue-management/config.json); create a fork Project before enabling it.')
+  }
   const data = await graphql(
     `query(
       $organization: String!

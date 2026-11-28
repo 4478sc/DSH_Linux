@@ -1,6 +1,11 @@
 {
   "requiredPoints": 2,
   "defaultPoints": 1,
+  "authorOwnerCredit": {
+    "repository": "4478sc/DSH_Linux",
+    "login": "4478sc",
+    "points": 2
+  },
   "reviewerPoints": {
     "07akioni": 2,
     "imccyu": 2,
