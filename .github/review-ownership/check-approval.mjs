@@ -33,8 +33,9 @@ export function parseApprovalPolicy(source) {
   const value = JSON.parse(source)
   if (!isRecord(value)) throw new Error('approval policy must be an object')
   const fields = Object.keys(value).sort()
-  if (fields.join(',') !== 'defaultPoints,requiredPoints,reviewerPoints') {
-    throw new Error('approval policy must contain only defaultPoints, requiredPoints, and reviewerPoints')
+  const allowedFields = ['authorOwnerCredit', 'defaultPoints', 'requiredPoints', 'reviewerPoints']
+  if (fields.some((field) => !allowedFields.includes(field))) {
+    throw new Error('approval policy must contain only defaultPoints, requiredPoints, reviewerPoints, and authorOwnerCredit')
   }
   const requiredPoints = positiveInteger(value.requiredPoints, 'requiredPoints')
   const defaultPoints = positiveInteger(value.defaultPoints, 'defaultPoints')
@@ -46,7 +47,24 @@ export function parseApprovalPolicy(source) {
     if (reviewerPoints.has(key)) throw new Error(`duplicate approval policy reviewer @${login}`)
     reviewerPoints.set(key, positiveInteger(pointsValue, `reviewerPoints.${login}`))
   }
-  return { requiredPoints, defaultPoints, reviewerPoints }
+  let authorOwnerCredit = null
+  if (value.authorOwnerCredit !== undefined) {
+    if (!isRecord(value.authorOwnerCredit)) throw new Error('authorOwnerCredit must be an object')
+    const creditFields = Object.keys(value.authorOwnerCredit).sort().join(',')
+    if (creditFields !== 'login,points,repository') {
+      throw new Error('authorOwnerCredit must contain only repository, login, and points')
+    }
+    const creditRepository = value.authorOwnerCredit.repository
+    if (typeof creditRepository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(creditRepository)) {
+      throw new Error('authorOwnerCredit.repository must be owner/name')
+    }
+    authorOwnerCredit = {
+      repository: creditRepository.toLowerCase(),
+      login: validateLogin(value.authorOwnerCredit.login, 'authorOwnerCredit login').toLowerCase(),
+      points: positiveInteger(value.authorOwnerCredit.points, 'authorOwnerCredit.points'),
+    }
+  }
+  return { requiredPoints, defaultPoints, reviewerPoints, authorOwnerCredit }
 }
 
 /**
@@ -282,11 +300,17 @@ export async function evaluateApproval({ event, policySource, api, getOwnership 
   approvals.sort((left, right) => left.login.localeCompare(right.login, 'en'))
   blockers.sort((left, right) => left.localeCompare(right, 'en'))
   ignoredReviewers.sort((left, right) => left.localeCompare(right, 'en'))
+  // Owner credit is an explicit repository-scoped exception for the fork owner's own
+  // pull requests; it never replaces a review and never overrides a blocking change request.
+  const ownerCredit = policy.authorOwnerCredit
+    && policy.authorOwnerCredit.repository === pull.repository.toLowerCase()
+    && policy.authorOwnerCredit.login === pull.author.toLowerCase()
+    ? policy.authorOwnerCredit.points : 0
   const points = approvals.reduce((total, approval) => {
     const next = total + approval.points
     if (!Number.isFinite(next) || next > Number.MAX_SAFE_INTEGER) throw new Error('approval points must be finite and at most Number.MAX_SAFE_INTEGER')
     return next
-  }, authorCredit?.points ?? 0)
+  }, (authorCredit?.points ?? 0) + ownerCredit)
   if (blockers.length > 0) {
     return approvalResult(pull, policy.requiredPoints, approvals, blockers, ignoredReviewers, 'pending',
       `${blockers.length} blocking change request${blockers.length === 1 ? '' : 's'}`, authorCredit, activeDelegations)
@@ -300,9 +324,10 @@ export async function evaluateApproval({ event, policySource, api, getOwnership 
     blockers,
     ignoredReviewers,
     state,
-    `${Number(points.toFixed(3))}/${policy.requiredPoints} approval points${authorCredit ? ` (author ${authorCredit.points})` : ''}`,
+    `${Number(points.toFixed(3))}/${policy.requiredPoints} approval points${authorCredit ? ` (author ${authorCredit.points})` : ''}${ownerCredit ? ` (owner credit ${ownerCredit})` : ''}`,
     authorCredit,
     activeDelegations,
+    ownerCredit,
   )
 }
 
@@ -454,12 +479,12 @@ async function requestDelegatedReviews(result, api, write) {
   write(`Requested delegated reviews from ${[...recipients.values()].map(login => `@${login}`).join(', ')}.`)
 }
 
-function approvalResult(pull, requiredPoints, approvals, blockers, ignoredReviewers, state, detail, authorCredit = null, delegations = []) {
+function approvalResult(pull, requiredPoints, approvals, blockers, ignoredReviewers, state, detail, authorCredit = null, delegations = [], ownerCredit = 0) {
   return {
     pull: { repository: pull.repository, number: pull.number, headSha: pull.headSha },
     state,
     description: `${detail}.`,
-    points: approvals.reduce((total, approval) => total + approval.points, authorCredit?.points ?? 0),
+    points: approvals.reduce((total, approval) => total + approval.points, (authorCredit?.points ?? 0) + ownerCredit),
     authorCredit,
     requiredPoints,
     approvals,
