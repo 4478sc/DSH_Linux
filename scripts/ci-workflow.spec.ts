@@ -1673,22 +1673,34 @@ describe('Issue lifecycle workflow', () => {
     expect(issueEvents.types).toContain('typed')
     expect(issueEvents.types).toContain('untyped')
     const steps = lifecycleJob.steps.filter(isRecord)
-    const tokenStep = steps.find(s => s.name === 'Create project token')
+    const doctorStep = steps.find(s => s.name === 'Check Project configuration')
     const handleStep = steps.find(s => s.name === 'Handle repository event')
-    expect(tokenStep?.if).toBeUndefined()
+    expect(doctorStep).toMatchObject({
+      env: {
+        GH_TOKEN: '${{ github.token }}',
+        PROJECT_TOKEN: '${{ secrets.DSH_PROJECT_TOKEN }}',
+      },
+      run: 'node .github/issue-management/policy.mjs doctor',
+    })
     expect(handleStep?.if).toBeUndefined()
+    expect(lifecycle.permissions).toEqual({
+      contents: 'read',
+      issues: 'write',
+      'pull-requests': 'read',
+    })
+    expect(JSON.stringify(lifecycle)).not.toContain('create-github-app-token')
 
     // issue-policy owns PR validation; it is read-only and a real gate.
     const policyPullRequest = workflowEvent(policy, 'pull_request')
     expect(policyPullRequest.types).toContain('ready_for_review')
   })
 
-  it('mints Project credentials only after preflight and always revalidates current metadata', () => {
+  it('checks Project configuration only after preflight and always revalidates current metadata', () => {
     const policy = loadWorkflow('.github/workflows/issue-policy.yml')
     const policyJob = workflowJob(policy, 'policy')
     if (!Array.isArray(policyJob.steps)) throw new TypeError('Issue policy job must define steps')
     const steps = policyJob.steps.filter(isRecord)
-    const tokenStep = steps.find(step => step.name === 'Create Project read token')
+    const tokenStep = steps.find(step => step.name === 'Check Project configuration')
     const validateStep = steps.find(step => step.name === 'Validate pull request')
     const preflightStep = steps.find(step => step.id === 'preflight')
     expect(preflightStep).toMatchObject({ shell: 'bash' })
@@ -1699,24 +1711,21 @@ describe('Issue lifecycle workflow', () => {
     expect(validateStep?.if).toBe("${{ steps.preflight.outputs.legacy-automated != 'true' }}")
 
     expect(tokenStep).toMatchObject({
-      id: 'app-token',
       if: "${{ steps.preflight.outputs.needs-project == 'true' }}",
-      uses: 'actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1',
-      with: {
-        'client-id': '${{ vars.DSH_ISSUE_APP_CLIENT_ID }}',
-        'private-key': '${{ secrets.DSH_ISSUE_APP_PRIVATE_KEY }}',
-        owner: 'deepseek-harness',
-        repositories: 'deepseek-harness',
-        'permission-issues': 'read',
-        'permission-organization-projects': 'read',
+      env: {
+        GITHUB_TOKEN: '${{ github.token }}',
+        PROJECT_TOKEN: '${{ secrets.DSH_PROJECT_READ_TOKEN || secrets.DSH_PROJECT_TOKEN }}',
       },
+      run: 'node .github/issue-management/policy.mjs doctor',
     })
+    expect(tokenStep?.uses).toBeUndefined()
     expect(validateStep).toMatchObject({
       env: {
         GITHUB_TOKEN: '${{ github.token }}',
-        PROJECT_TOKEN: '${{ steps.app-token.outputs.token }}',
+        PROJECT_TOKEN: '${{ secrets.DSH_PROJECT_READ_TOKEN || secrets.DSH_PROJECT_TOKEN }}',
       },
     })
+    expect(JSON.stringify(policy)).not.toContain('create-github-app-token')
   })
 })
 
