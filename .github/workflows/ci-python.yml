@@ -60,6 +60,9 @@ jobs:
     with:
       targets: node24-linux-x64,node24-win-x64
       ci: true
+      # Pull requests never see the live API secret: the real-API steps stay off
+      # here and run only from a protected-ref dispatch in a later change.
+      live: false
     secrets:
       DEEPSEEK_API_KEY_EXTERNAL: ${{ secrets.DEEPSEEK_API_KEY_EXTERNAL }}
 

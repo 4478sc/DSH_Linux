@@ -201,6 +201,61 @@ describe('CI workflow', () => {
     }
   })
 
+  it('keeps live DeepSeek API tests behind an explicit protected-ref opt-in', () => {
+    const builder = loadWorkflow('.github/workflows/build-exe-for-python-sdk.yml')
+    const triggerInputs = (workflow: Record<string, unknown>, event: string): Record<string, unknown> => {
+      const triggers = workflow.on
+      if (!isRecord(triggers) || !isRecord(triggers[event])) throw new TypeError(event + ' trigger must be a mapping')
+      const inputs = triggers[event].inputs
+      if (!isRecord(inputs)) throw new TypeError(event + ' trigger must declare inputs')
+      return inputs
+    }
+    expect(triggerInputs(builder, 'workflow_call').live).toMatchObject({ type: 'boolean', default: false })
+    expect(triggerInputs(builder, 'workflow_dispatch').live).toMatchObject({
+      type: 'boolean',
+      default: false,
+    })
+
+    const stepsOf = (value: unknown): Record<string, unknown>[] => {
+      if (!Array.isArray(value)) return []
+      const records: Record<string, unknown>[] = []
+      for (const entry of value as unknown[]) if (isRecord(entry)) records.push(entry)
+      return records
+    }
+    const build = workflowJob(builder, 'build')
+    const steps = stepsOf(build.steps)
+    const liveSteps = steps.filter(step => typeof step.name === 'string'
+      && /installed-wheel real API/.test(step.name))
+    expect(liveSteps).toHaveLength(4)
+    for (const step of liveSteps) {
+      const condition = String(step.if)
+      expect(condition, String(step.name)).toContain('inputs.live')
+      expect(condition, String(step.name)).toContain("github.repository == '4478sc/DSH_Linux'")
+      expect(condition, String(step.name)).toContain("github.ref == 'refs/heads/main'")
+      expect(condition, String(step.name)).not.toContain('inputs.ci')
+    }
+    const preflights = liveSteps.filter(step => /Preflight/.test(String(step.name)))
+    expect(preflights).toHaveLength(2)
+    for (const step of preflights) {
+      expect(String(step.run)).toContain('DEEPSEEK_API_KEY_EXTERNAL is empty')
+    }
+
+    // Ordinary pull requests drive the offline path only.
+    const pythonRuntime = workflowJob(loadWorkflow('.github/workflows/ci-python.yml'), 'python-runtime')
+    expect(pythonRuntime.with).toMatchObject({ ci: true, live: false })
+
+    // The live E2E suite never executes pull-request code.
+    const e2e = workflowJob(loadWorkflow('.github/workflows/e2e.yml'), 'e2e')
+    expect(e2e.if).toBe("github.event_name != 'pull_request'")
+    const e2eSteps = stepsOf(e2e.steps)
+    const guard = e2eSteps.find(step => step.name === 'Require the canonical repository main branch')
+    expect(guard?.if).toContain("github.repository != '4478sc/DSH_Linux'")
+    expect(String(guard?.run)).toContain('exit 1')
+    const builderGuard = steps.find(step => step.name === 'Refuse live API tests outside the canonical main branch')
+    expect(builderGuard?.if).toContain("github.repository != '4478sc/DSH_Linux'")
+    expect(String(builderGuard?.run)).toContain('exit 1')
+  })
+
   it('prepares confinement before Node compatibility smokes', () => {
     const job = workflowJob(loadWorkflow('.github/workflows/ci.yml'), 'node-compat')
     if (!Array.isArray(job.steps)) throw new TypeError('Node compatibility job must define steps')
@@ -1371,7 +1426,9 @@ describe('Python release workflows', () => {
     expect(realApiPreflightPosix).toMatchObject({
       env: { DEEPSEEK_API_KEY: '${{ secrets.DEEPSEEK_API_KEY_EXTERNAL }}' },
     })
-    expect(String(realApiPreflightPosix.if)).toContain('inputs.ci')
+    expect(String(realApiPreflightPosix.if)).toContain('inputs.live')
+    expect(String(realApiPreflightPosix.if)).toContain("github.repository == '4478sc/DSH_Linux'")
+    expect(String(realApiPreflightPosix.if)).toContain("github.ref == 'refs/heads/main'")
     expect(String(realApiPreflightPosix.if)).toContain('head.repo.fork')
     expect(String(realApiPreflightPosix.if)).toContain('dependabot[bot]')
     expect(realApiPreflightWindows).toMatchObject({ shell: 'pwsh' })

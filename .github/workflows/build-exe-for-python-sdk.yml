@@ -26,6 +26,14 @@ on:
         type: boolean
         required: false
         default: false
+      live:
+        description: >-
+          Run the live DeepSeek API black-box tests. Only meaningful with ci, and
+          only on a protected ref; the offline wheel, install, smoke and pytest
+          checks run regardless.
+        type: boolean
+        required: false
+        default: false
     secrets:
       DEEPSEEK_API_KEY_EXTERNAL:
         description: Real DeepSeek API key for trusted installed-wheel pull-request tests.
@@ -40,6 +48,13 @@ on:
         type: string
         required: false
         default: ''
+      live:
+        description: >-
+          Run the live DeepSeek API black-box tests against a protected ref.
+          Requires ci to be true and the DEEPSEEK_API_KEY_EXTERNAL secret.
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # Keep the called workflow distinct from its caller's concurrency group;
@@ -396,9 +411,23 @@ jobs:
           & "${{ steps.smoke-venv-windows.outputs.python }}" -I "$env:GITHUB_WORKSPACE\python\sdk\tests\run_installed_commands.py"
           if ($LASTEXITCODE -ne 0) { throw "Installed-wheel native command tests failed with exit code $LASTEXITCODE" }
 
+      - name: Refuse live API tests outside the canonical main branch
+        if: >-
+          inputs.live
+          && (github.repository != '4478sc/DSH_Linux' || github.ref != 'refs/heads/main')
+        run: |
+          echo "::error::inputs.live requires 4478sc/DSH_Linux at refs/heads/main; this run is ${{ github.repository }}@${{ github.ref }}."
+          exit 1
+
+      - name: Record that live API tests are disabled
+        if: inputs.ci && !inputs.live
+        run: echo "::notice::Live DeepSeek API tests are disabled for this run (inputs.live is false); the offline wheel build, clean install, smoke and pytest checks are unaffected."
+
       - name: Preflight installed-wheel real API test (POSIX)
         if: >-
-          inputs.ci
+          inputs.live
+          && github.repository == '4478sc/DSH_Linux'
+          && github.ref == 'refs/heads/main'
           && runner.os != 'Windows'
           && (github.event_name != 'pull_request'
               || !(github.event.pull_request.head.repo.fork
@@ -414,7 +443,9 @@ jobs:
 
       - name: Preflight installed-wheel real API test (Windows)
         if: >-
-          inputs.ci
+          inputs.live
+          && github.repository == '4478sc/DSH_Linux'
+          && github.ref == 'refs/heads/main'
           && runner.os == 'Windows'
           && (github.event_name != 'pull_request'
               || !(github.event.pull_request.head.repo.fork
@@ -429,7 +460,9 @@ jobs:
 
       - name: Run installed-wheel real API black-box test (POSIX)
         if: >-
-          inputs.ci
+          inputs.live
+          && github.repository == '4478sc/DSH_Linux'
+          && github.ref == 'refs/heads/main'
           && runner.os != 'Windows'
           && (github.event_name != 'pull_request'
               || !(github.event.pull_request.head.repo.fork
@@ -449,7 +482,9 @@ jobs:
 
       - name: Run installed-wheel real API black-box test (Windows)
         if: >-
-          inputs.ci
+          inputs.live
+          && github.repository == '4478sc/DSH_Linux'
+          && github.ref == 'refs/heads/main'
           && runner.os == 'Windows'
           && (github.event_name != 'pull_request'
               || !(github.event.pull_request.head.repo.fork
