@@ -5,6 +5,7 @@ import process from 'node:process'
 import config from './config.json' with { type: 'json' }
 
 const API_VERSION = '2026-03-10'
+const OWNER_TYPES = new Set(['user', 'organization'])
 
 function token() {
   const value = process.env.GH_TOKEN || process.env.GITHUB_TOKEN
@@ -13,7 +14,114 @@ function token() {
 }
 
 function projectToken() {
-  return process.env.PROJECT_TOKEN || token()
+  const value = process.env.PROJECT_TOKEN
+  if (value) return value
+  if (process.env.GITHUB_ACTIONS === 'true' || (!process.env.GH_TOKEN && !process.env.GITHUB_TOKEN)) {
+    throw new Error(
+      'PROJECT_TOKEN 未设置：GITHUB_TOKEN 无法读取用户级 Projects v2。请在仓库 secrets 中配置 DSH_PROJECT_TOKEN（仅需 project 权限），见 .github/issue-management/README.md。',
+    )
+  }
+  return token()
+}
+
+/**
+ * Report whether Project tracking is enabled by config.json.
+ * @returns {boolean} False only when config.projectsEnabled is explicitly false.
+ */
+export function projectTrackingEnabled() {
+  return config.projectsEnabled !== false
+}
+
+/**
+ * Return the configured Project owner kind after validating it.
+ * @returns {'user'|'organization'} GraphQL owner root field.
+ */
+export function projectOwnerKind() {
+  if (!OWNER_TYPES.has(config.ownerType)) {
+    throw new Error(
+      `config.ownerType 必须为 "user" 或 "organization"，当前为 ${JSON.stringify(config.ownerType)}；个人账号请使用 "user"。`,
+    )
+  }
+  return config.ownerType
+}
+
+/**
+ * Name the configured Project in diagnostics.
+ * @returns {string} Owner kind, Project number and title, and owner login.
+ */
+export function projectTarget() {
+  const kind = projectOwnerKind() === 'user' ? '用户级' : '组织级'
+  return `${kind} Project #${config.projectNumber} "${config.projectTitle}"（${config.owner}）`
+}
+
+function assertProjectTrackingEnabled() {
+  if (!projectTrackingEnabled()) {
+    throw new Error(
+      'Project 跟踪已禁用（config.json 的 projectsEnabled=false）。配置 Project 字段与 PROJECT_TOKEN 后将其改为 true；运行 node .github/issue-management/policy.mjs doctor 查看缺失项。',
+    )
+  }
+}
+
+function assertProject(project) {
+  if (!project) {
+    throw new Error(
+      `找不到${projectTarget()}。请检查 config.json 的 owner、ownerType、projectNumber 与 projectTitle，并确认 PROJECT_TOKEN 可读取该 Project（用户级 Project 需要 project 权限）。`,
+    )
+  }
+  if (project.title !== config.projectTitle) {
+    throw new Error(
+      `Project 标题不匹配：config.projectTitle 期望 "${config.projectTitle}"，GitHub 返回 "${project.title}"（${projectTarget()}）。`,
+    )
+  }
+}
+
+/**
+ * Validate the Project fields the policy and lifecycle read or write.
+ * @param {object} project ProjectV2 node with its first 50 fields.
+ * @param {{includeStartDate?: boolean}} options Validate the Start Date field when true.
+ * @returns {{statusField: object, priorityField: object, startDateField: object|null}} Validated fields.
+ */
+export function validateProject(project, { includeStartDate = false } = {}) {
+  const errors = []
+  const nodes = project.fields.nodes
+  const statusField = nodes.find((field) => field?.name === 'Status')
+  if (!statusField) {
+    errors.push('Project 缺少 Status 字段；请在 Project 设置中添加名为 "Status" 的 Single select 字段。')
+  } else {
+    const statusOptions = statusField.options?.map((option) => option.name) ?? []
+    const missingStatuses = config.statuses.filter((status) => !statusOptions.includes(status))
+    if (missingStatuses.length > 0) {
+      errors.push(
+        `Project Status 缺少选项 ${missingStatuses.join(', ')}；现有选项：${statusOptions.join(', ') || '（无）'}。请在 Project 设置中补齐，或更新 config.statuses。`,
+      )
+    }
+  }
+  const priorityField = nodes.find((field) => field?.name === config.priorityField)
+  if (!priorityField) {
+    errors.push(
+      `Project 缺少 ${config.priorityField} 字段；请在 Project 设置中添加 Single select 字段 "${config.priorityField}"，或更新 config.priorityField。`,
+    )
+  } else if (priorityField.dataType !== 'SINGLE_SELECT') {
+    errors.push(`Project ${config.priorityField} 字段必须为 Single Select。`)
+  } else if (priorityField.isIssueField) {
+    errors.push(`Project ${config.priorityField} 字段必须为 Project custom field。`)
+  }
+  const startDateField = includeStartDate
+    ? nodes.find((field) => field?.name === config.startDateField)
+    : null
+  if (includeStartDate && !startDateField) {
+    errors.push(
+      `Project 缺少 ${config.startDateField} 字段；请在 Project 设置中添加 Date 字段 "${config.startDateField}"，或更新 config.startDateField。`,
+    )
+  } else if (startDateField && startDateField.dataType !== 'DATE') {
+    errors.push(`Project ${config.startDateField} 字段必须为 Date。`)
+  } else if (startDateField?.isIssueField) {
+    errors.push(`Project ${config.startDateField} 字段必须为 Project Date 字段。`)
+  }
+  if (errors.length > 0) {
+    throw new Error(`${projectTarget()} 配置不完整：\n${errors.map((error) => `- ${error}`).join('\n')}`)
+  }
+  return { statusField, priorityField, startDateField }
 }
 
 /**
@@ -24,15 +132,16 @@ function projectToken() {
  */
 export async function api(path, options = {}) {
   const { allow404 = false, ...requestOptions } = options
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': API_VERSION,
+    'User-Agent': 'dsh-issue-policy',
+    ...requestOptions.headers,
+  }
+  headers.Authorization ??= `Bearer ${token()}`
   const response = await fetch(`${process.env.GITHUB_API_URL ?? 'https://api.github.com'}${path}`, {
     ...requestOptions,
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token()}`,
-      'X-GitHub-Api-Version': API_VERSION,
-      'User-Agent': 'dsh-issue-policy',
-      ...options.headers,
-    },
+    headers,
   })
   if (allow404 && response.status === 404) return null
   if (!response.ok) {
@@ -62,6 +171,48 @@ export async function graphql(query, variables) {
   return result.data
 }
 
+const PROJECT_FIELDS = `fields(first: 50) {
+  nodes {
+    ... on ProjectV2Field {
+      id
+      name
+      dataType
+      isIssueField
+    }
+    ... on ProjectV2SingleSelectField {
+      id
+      name
+      dataType
+      isIssueField
+      options { id name }
+    }
+  }
+}`
+
+/**
+ * Read and validate the configured Project without reading an Issue.
+ * @returns {Promise<object>} Project and the fields policy and lifecycle require.
+ */
+export async function readProject() {
+  assertProjectTrackingEnabled()
+  const ownerKind = projectOwnerKind()
+  const data = await graphql(
+    `query($owner: String!, $project: Int!) {
+      ${ownerKind}(login: $owner) {
+        projectV2(number: $project) {
+          id
+          title
+          ${PROJECT_FIELDS}
+        }
+      }
+    }`,
+    { owner: config.owner, project: config.projectNumber },
+  )
+  const project = data[ownerKind]?.projectV2
+  assertProject(project)
+  return { project, ...validateProject(project, { includeStartDate: true }) }
+}
+
 /**
  * Read one Issue together with its Project planning values.
  * @param {number} number Same-repository Issue number.
@@ -69,7 +220,7 @@ export async function graphql(query, variables) {
  * @returns {Promise<object|null>} Issue snapshot, or null when the number identifies a pull request.
  */
 export async function issueSnapshot(number, status = undefined) {
-  const issue = await api(`/repos/${config.organization}/${config.repository}/issues/${number}`)
+  const issue = await api(`/repos/${config.owner}/${config.repository}/issues/${number}`)
   if (issue.pull_request) return null
   const context = await projectContext(number)
   return {
@@ -92,12 +243,11 @@ export async function issueSnapshot(number, status = undefined) {
  * @returns {Promise<object>} Project, Issue, fields, optional item, and status actor; never writes.
  */
 export async function projectContext(number, includeStatusActor = false, includeStartDate = false) {
-  if (config.projectsEnabled === false) {
-    throw new Error('Project tracking is disabled for this repository (projectsEnabled=false in .github/issue-management/config.json); create a fork Project before enabling it.')
-  }
+  assertProjectTrackingEnabled()
+  const ownerKind = projectOwnerKind()
   const data = await graphql(
     `query(
-      $organization: String!
+      $owner: String!
       $repository: String!
       $number: Int!
       $project: Int!
@@ -106,30 +256,14 @@ export async function projectContext(number, includeStatusActor = false, include
       $priorityField: String!
       $startDateField: String!
     ) {
-      organization(login: $organization) {
+      ${ownerKind}(login: $owner) {
         projectV2(number: $project) {
           id
           title
-          fields(first: 50) {
-            nodes {
-              ... on ProjectV2Field {
-                id
-                name
-                dataType
-                isIssueField
-              }
-              ... on ProjectV2SingleSelectField {
-                id
-                name
-                dataType
-                isIssueField
-                options { id name }
-              }
-            }
-          }
+          ${PROJECT_FIELDS}
         }
       }
-      repository(owner: $organization, name: $repository) {
+      repository(owner: $owner, name: $repository) {
         issue(number: $number) {
           id
           timelineItems(last: 100, itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT])
@@ -162,7 +296,7 @@ export async function projectContext(number, includeStatusActor = false, include
       }
     }`,
     {
-      organization: config.organization,
+      owner: config.owner,
       repository: config.repository,
       number,
       project: config.projectNumber,
@@ -172,32 +306,11 @@ export async function projectContext(number, includeStatusActor = false, include
       startDateField: config.startDateField,
     },
   )
-  const project = data.organization?.projectV2
+  const project = data[ownerKind]?.projectV2
   const issue = data.repository?.issue
-  if (!project || project.title !== config.projectTitle) throw new Error('目标 Project 不存在或标题不匹配')
+  assertProject(project)
+  const fields = validateProject(project, { includeStartDate })
   if (!issue) throw new Error(`#${number} 不存在`)
-  const statusField = project.fields.nodes.find((field) => field?.name === 'Status')
-  if (!statusField) throw new Error('Project 缺少 Status 字段')
-  const priorityField = project.fields.nodes.find((field) => field?.name === config.priorityField)
-  if (!priorityField) throw new Error(`Project 缺少 ${config.priorityField} 字段`)
-  if (priorityField.dataType !== 'SINGLE_SELECT') {
-    throw new Error(`Project ${config.priorityField} 字段必须为 Single Select`)
-  }
-  if (priorityField.isIssueField) {
-    throw new Error(`Project ${config.priorityField} 字段必须为 Project custom field`)
-  }
-  const startDateField = includeStartDate
-    ? project.fields.nodes.find((field) => field?.name === config.startDateField)
-    : null
-  if (includeStartDate && !startDateField) {
-    throw new Error(`Project 缺少 ${config.startDateField} 字段`)
-  }
-  if (startDateField && startDateField.dataType !== 'DATE') {
-    throw new Error(`Project ${config.startDateField} 字段必须为 Date`)
-  }
-  if (startDateField?.isIssueField) {
-    throw new Error(`Project ${config.startDateField} 字段必须为 Project Date 字段`)
-  }
   const item = issue.projectItems.nodes.find((candidate) => candidate.project.id === project.id)
   const latestStatusEvent = issue.timelineItems?.nodes
     ?.filter((event) => event?.project?.id === project.id)
@@ -206,7 +319,7 @@ export async function projectContext(number, includeStatusActor = false, include
     latestStatusEvent && latestStatusEvent.status === item?.fieldValueByName?.name
       ? (latestStatusEvent.actor?.login ?? null)
       : null
-  return { project, issue, statusField, priorityField, startDateField, item, statusActor }
+  return { project, issue, ...fields, item, statusActor }
 }
 
 /**

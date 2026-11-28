@@ -8,7 +8,7 @@ description: "面向仓库维护者的 Issue 策略强制范围、Project 访问
 
 ## 摘要
 
-贡献者可以引用 Issue 作为背景，而无需让 PR（Pull Request）校验依赖 Project 可用性。解决型引用还会强制检查 Project Priority。必需的 `Issue policy` job 与独立的生命周期工作流使用受信任的默认分支代码。
+贡献者可以引用 Issue 作为背景，而无需让 PR（Pull Request）校验依赖 Project 可用性。解决型引用还会强制检查 Project Priority。必需的 `Issue policy` job 与独立的生命周期工作流使用受信任的默认分支代码，并同时支持个人账号与组织拥有的 Projects v2。
 
 ## 目录
 
@@ -24,7 +24,7 @@ description: "面向仓库维护者的 Issue 策略强制范围、Project 访问
 <a id="pull-request-policy"></a>
 ## PR 策略
 
-[Issue policy](../workflows/issue-policy.yml)适用于已请求评审或已有评审、非草稿且由人类创建的 PR。豁免 PR 成功结束，不解析 Issue 引用、不签发 Project App token，也不查询 ProjectV2。工作流在昂贵读取前根据仓库实时状态判断强制范围；订阅事件仍保留必需 job。最终校验重新读取实时状态：预检不是缓存结论，也不是元数据编辑的豁免。
+[Issue policy](../workflows/issue-policy.yml)适用于已请求评审或已有评审、非草稿且由人类创建的 PR。豁免 PR 成功结束，不解析 Issue 引用、不签发 Project token，也不查询 ProjectV2。工作流在昂贵读取前根据仓库实时状态判断强制范围；订阅事件仍保留必需 job。最终校验重新读取实时状态：预检不是缓存结论，也不是元数据编辑的豁免。
 
 选择性预检要求受信任的检出中存在 [selective-preflight.json](selective-preflight.json)。缺少该标记时，工作流保留旧版行为：人类 PR 获取 Project token 并执行完整旧版校验；Bot/App PR 跳过两者。受支持的预检执行失败时，job 失败而不回退。
 
@@ -34,7 +34,7 @@ description: "面向仓库维护者的 Issue 策略强制范围、Project 访问
 - 解决型引用使用关闭关键词，如 `Fixes #123`、`Closes #123` 或 `Resolves #123`。校验期间只有解析为实际 Issue 的解决型引用需要读取 Project。PR Priority 必须匹配被解决 Issue 中的最高 Priority；带 Priority 标签的解决型 PR 要求每个被解决 Issue 均有 Priority。若所有被解决 Issue 的 Priority 均为空，PR 可以省略 Priority。
 - HTML 注释、代码围栏或行内代码中的引用不计入。跨仓库引用与指向 PR 的引用不能满足 Issue 引用要求。
 
-REST 读取使用仓库 `GITHUB_TOKEN`。Project 校验使用独立的 App token，具有 Issues 和组织 Projects 读取权限。缺少所需 Project 访问权限或字段配置无效时，校验失败，而不是绕过解决型 Issue 的 Priority 检查。
+REST 读取使用仓库 `GITHUB_TOKEN`，工作流只授予 `contents: read`、`issues: read` 与 `pull-requests: read`。Project 校验使用独立的 `PROJECT_TOKEN`；`GITHUB_TOKEN` 无法读取个人账号拥有的 Projects v2，需要 `project` 权限并把 token 保存为 `DSH_PROJECT_TOKEN` 仓库 secret；只读的 PR 策略工作流优先使用可选的 `DSH_PROJECT_READ_TOKEN`，未设置时回退到同一个 secret。缺少所需 Project 访问权限或字段配置无效时，校验失败，而不是绕过解决型 Issue 的 Priority 检查。只读的 PR 策略 job 仅在未配置 Project token 时告警并跳过 doctor；一旦配置了 token，doctor 失败仍会使 job 失败。
 
 -----
 
@@ -45,14 +45,16 @@ REST 读取使用仓库 `GITHUB_TOKEN`。Project 校验使用独立的 App token
 
 仅批准或仅评论的评审不分配生命周期 runner。PR 推送与标签变更，以及 Issue 指派变更，不触发生命周期工作。其他已订阅的 Issue 事件维护 Project 归属、状态及审计评论；精确订阅列表由工作流定义。
 
-PR 打开时，工作流按配置时区中的 PR 创建日期，为每个被引用 Issue（包括信息型引用）初始化空的 Project `Start Date`。此生命周期操作可以添加 Project 归属，并需要 Project 写权限；信息型引用的读取豁免仅适用于 PR 校验。已有 Start Date 值会保留。
+PR 打开时，工作流按配置时区中的 PR 创建日期，为每个被引用 Issue（包括信息型引用）初始化空的 Project `Start Date`。此生命周期操作可以添加 Project 归属，并需要 Project 写权限；信息型引用的读取豁免仅适用于 PR 校验。已有 Start Date 值会保留。生命周期 job 的 `GH_TOKEN` 始终是最小权限的仓库 token，仅用于 REST 写入；Project 数据只通过 `PROJECT_TOKEN` 读取和写入。
 
 -----
 
 <a id="configuration-and-limitations"></a>
 ## 配置与限制
 
-[config.json](config.json)选择仓库、Project、字段名、状态、生命周期操作者和时区。策略读取 Project 自定义单选 `Priority` 字段，而非组织原生 Issue Priority 字段。Project 本地规划字段不需要另行授予组织 Issue Fields 权限。维护者手动设置 Project Priority；指引编辑原生 Issue 字段的 skill 不会填充该值。Issue 审计先移除 PR 专用 kind 标签和已停用的标签别名，再校验其余元数据。不提供字段迁移或 Priority 同步。
+[config.json](config.json)选择所有者（`owner`、`ownerType`）、仓库、Project（`projectNumber`、`projectTitle`、`projectsEnabled`）、字段名、状态、生命周期操作者和时区。个人账号使用 `"ownerType": "user"` 并查询 `user(login:)`；组织使用 `"ownerType": "organization"` 并查询 `organization(login:)`。配置的 `projectTitle` 必须与线上看板标题一致，且每个配置的 Status 选项都必须存在于看板中。策略读取 Project 自定义单选 `Priority` 字段，而非组织原生 Issue Priority 字段。Project 本地规划字段不需要另行授予组织 Issue Fields 权限。维护者手动设置 Project Priority；指引编辑原生 Issue 字段的 skill 不会填充该值。Issue 审计先移除 PR 专用 kind 标签和已停用的标签别名，再校验其余元数据。不提供字段迁移或 Priority 同步。
+
+`projectsEnabled: false` 是显式的关闭开关：Project 读写会拒绝执行，doctor 会打印配置步骤而不是查询 GitHub。在本地运行 `node .github/issue-management/policy.mjs doctor`，或查看工作流中的对应步骤，即可看到配置目标、缺失的字段与 Status 选项以及 token 指引。启用个人 Project 需要一次性配置：添加 `Priority` 单选字段与 `Start Date` 日期字段，补齐全部配置的 Status 选项，创建仅含 `project` 权限的 token 并保存为 `DSH_PROJECT_TOKEN`，最后确认 doctor 通过。
 
 删除旧的组织字段前，必须逐一核对其中的值与对应的 Project 值，包括已归档的 Project item。
 
@@ -68,7 +70,7 @@ PR 打开时，工作流按配置时区中的 PR 创建日期，为每个被引�
 <details>
 <summary>实现职责</summary>
 
-[rules.mjs](rules.mjs)拥有纯校验、引用解析、状态决策和日期转换。[github.mjs](github.mjs)拥有凭据选择、REST/GraphQL 传输、Issue/Project 读取，以及 Project 归属与字段写入。
+[rules.mjs](rules.mjs)拥有纯校验、引用解析、状态决策和日期转换。[github.mjs](github.mjs)拥有凭据选择、REST/GraphQL 传输、Issue/Project 读取，以及 Project 归属与字段写入。[diagnostics.mjs](diagnostics.mjs)拥有面向维护者的 Project 目标、缺失字段、Status 选项与 token 指引。
 
 [pull-request.mjs](pull-request.mjs)组装只读 PR 快照，并执行策略预检和校验，包括其工作流输出。[lifecycle.mjs](lifecycle.mjs)复用 PR 引用读取器与共享规则，协调 Project mutation、Issue 标签修复和审计评论。快照读取器不修改 GitHub；共享传输也支持写入，因此导入该模块不会限制调用方权限。
 
@@ -83,9 +85,10 @@ PR 打开时，工作流按配置时区中的 PR 创建日期，为每个被引�
 
 ```sh
 node --test .github/issue-management/policy.test.mjs
+node .github/issue-management/policy.mjs doctor
 ```
 
-[工作流测试](../../scripts/ci-workflow.spec.ts)验证触发器与权限声明。本地测试不能证明 GitHub 实际事件交付、App 安装访问权限或实际 runner 成本；仓库维护者在 Actions 中验证这些内容。
+doctor 检查配置的 Project 目标、字段、Status 选项与 token 访问；看板不可达时以非零状态退出并打印配置步骤。[工作流测试](../../scripts/ci-workflow.spec.ts)验证触发器与权限声明。本地测试不能证明 GitHub 实际事件交付、Project token 权限范围或实际 runner 成本；仓库维护者在 Actions 中验证这些内容。
 
 -----
 

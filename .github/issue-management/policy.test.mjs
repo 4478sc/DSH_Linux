@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { api, graphql, initializeIssueStartDate, issueSnapshot } from './github.mjs'
+import config from './config.json' with { type: 'json' }
+
+import { api, graphql, initializeIssueStartDate, issueSnapshot, readProject } from './github.mjs'
+import { checkProjectConfiguration } from './diagnostics.mjs'
 import { auditIssue, initializePullRequestStartDates, repairIssueLabels, runLifecycle } from './lifecycle.mjs'
 import {
   lifecyclePullRequestSnapshot,
@@ -24,6 +27,11 @@ import {
   validatePullRequest,
 } from './rules.mjs'
 
+const projectStatusOptions = config.statuses.map((name) => ({
+  id: `${name.toLowerCase().replaceAll(' ', '-')}-option-id`,
+  name,
+}))
+
 const projectGraphqlData = ({
   projectItem = true,
   priority = null,
@@ -35,10 +43,10 @@ const projectGraphqlData = ({
   startDateType = 'DATE',
   startDateIsIssueField = false,
 } = {}) => ({
-  organization: {
+  user: {
     projectV2: {
       id: 'project-id',
-      title: 'DSH Issue Management',
+      title: config.projectTitle,
       fields: {
         nodes: [
           {
@@ -46,7 +54,7 @@ const projectGraphqlData = ({
             name: 'Status',
             dataType: 'SINGLE_SELECT',
             isIssueField: false,
-            options: [],
+            options: projectStatusOptions,
           },
           ...(priorityField
             ? [
@@ -71,6 +79,17 @@ const projectGraphqlData = ({
             : []),
         ],
       },
+    },
+  },
+  organization: {
+    projectV2: {
+      id: 'project-id',
+      title: config.projectTitle,
+      fields: { nodes: [
+        { id: 'status-field-id', name: 'Status', dataType: 'SINGLE_SELECT', isIssueField: false, options: projectStatusOptions },
+        { id: 'priority-project-field-id', name: 'Priority', dataType: 'SINGLE_SELECT', isIssueField: false, options: [] },
+        { id: 'start-date-field-id', name: 'Start Date', dataType: 'DATE', isIssueField: false },
+      ] },
     },
   },
   repository: {
@@ -384,11 +403,11 @@ test('removes reserved labels from Issues before validation', async (t) => {
   assert.deepEqual(validateIssue(repaired), [])
   assert.deepEqual(requests, [
     {
-      url: 'https://api.github.com/repos/deepseek-harness/deepseek-harness/issues/42/labels/kind%2Fbug-fix',
+      url: 'https://api.github.com/repos/4478sc/DSH_Linux/issues/42/labels/kind%2Fbug-fix',
       method: 'DELETE',
     },
     {
-      url: 'https://api.github.com/repos/deepseek-harness/deepseek-harness/issues/42/labels/bug-fix',
+      url: 'https://api.github.com/repos/4478sc/DSH_Linux/issues/42/labels/bug-fix',
       method: 'DELETE',
     },
   ])
@@ -432,18 +451,18 @@ test('deletes a stale audit comment after repairing its only violation', async (
   assert.deepEqual(
     requests.map(({ url, method }) => ({ path: new URL(url).pathname + new URL(url).search, method })),
     [
-      { path: '/repos/deepseek-harness/deepseek-harness/issues/42', method: 'GET' },
+      { path: '/repos/4478sc/DSH_Linux/issues/42', method: 'GET' },
       { path: '/graphql', method: 'POST' },
       {
-        path: '/repos/deepseek-harness/deepseek-harness/issues/42/labels/kind%2Fbug-fix',
+        path: '/repos/4478sc/DSH_Linux/issues/42/labels/kind%2Fbug-fix',
         method: 'DELETE',
       },
       {
-        path: '/repos/deepseek-harness/deepseek-harness/issues/42/comments?per_page=100',
+        path: '/repos/4478sc/DSH_Linux/issues/42/comments?per_page=100',
         method: 'GET',
       },
       {
-        path: '/repos/deepseek-harness/deepseek-harness/issues/comments/99',
+        path: '/repos/4478sc/DSH_Linux/issues/comments/99',
         method: 'DELETE',
       },
     ],
@@ -545,9 +564,119 @@ test('reads Priority and Status from Project custom fields', async (t) => {
   assert.equal(issue.priority, 'P1')
   assert.equal(issue.status, 'Inbox')
   assert.deepEqual(urls, [
-    'https://api.github.com/repos/deepseek-harness/deepseek-harness/issues/42',
+    'https://api.github.com/repos/4478sc/DSH_Linux/issues/42',
     'https://api.github.com/graphql',
   ])
+})
+
+test('queries a user-owned Project through the user GraphQL root field', async (t) => {
+  const requests = mockGraphql(t, () => projectGraphqlData())
+
+  await readProject()
+
+  assert.match(requests[0].query, /user\(login: \$owner\)/)
+  assert.doesNotMatch(requests[0].query, /organization\(login:/)
+  assert.deepEqual(requests[0].variables, { owner: '4478sc', project: 2 })
+})
+
+test('queries an organization-owned Project when ownerType says organization', async (t) => {
+  const previousOwnerType = config.ownerType
+  config.ownerType = 'organization'
+  t.after(() => {
+    config.ownerType = previousOwnerType
+  })
+  const requests = mockGraphql(t, () => projectGraphqlData())
+
+  await readProject()
+
+  assert.match(requests[0].query, /organization\(login: \$owner\)/)
+  assert.doesNotMatch(requests[0].query, /user\(login:/)
+})
+
+test('rejects an unsupported owner type before requesting GitHub', async () => {
+  const previousOwnerType = config.ownerType
+  config.ownerType = 'team'
+  try {
+    await assert.rejects(
+      readProject(),
+      /config\.ownerType 必须为 "user" 或 "organization"，当前为 "team"/,
+    )
+  } finally {
+    config.ownerType = previousOwnerType
+  }
+})
+
+test('names the owner, Project number, and expected title when the Project is missing', async (t) => {
+  mockGraphql(t, () => ({ user: { projectV2: null } }))
+
+  await assert.rejects(
+    readProject(),
+    /找不到用户级 Project #2 "DSH Linux"（4478sc）。请检查 config\.json 的 owner、ownerType、projectNumber 与 projectTitle/,
+  )
+})
+
+test('reports the actual title when the Project title does not match config', async (t) => {
+  mockGraphql(t, () => {
+    const data = projectGraphqlData()
+    data.user.projectV2.title = 'Other board'
+    return data
+  })
+
+  await assert.rejects(readProject(), /Project 标题不匹配.*config\.projectTitle 期望 "DSH Linux"，GitHub 返回 "Other board"/)
+})
+
+test('lists every missing Status option and the options the Project has', async (t) => {
+  mockGraphql(t, () => {
+    const data = projectGraphqlData()
+    data.user.projectV2.fields.nodes[0].options = [{ id: 'todo-option-id', name: 'Todo' }]
+    return data
+  })
+
+  await assert.rejects(
+    readProject(),
+    /Project Status 缺少选项 Inbox, Backlog, Ready, In progress, In review, Done, No action；现有选项：Todo/,
+  )
+})
+
+test('describes the disabled Project without reading GitHub', async (t) => {
+  const previousProjectsEnabled = config.projectsEnabled
+  config.projectsEnabled = false
+  t.after(() => {
+    config.projectsEnabled = previousProjectsEnabled
+  })
+
+  const result = await checkProjectConfiguration()
+
+  assert.equal(result.ok, true)
+  assert.match(result.notices[0], /projectsEnabled=false/)
+  assert.match(result.notices[0], /DSH_PROJECT_TOKEN/)
+})
+
+test('fails the doctor with a dedicated token message inside Actions', async (t) => {
+  const previousActions = process.env.GITHUB_ACTIONS
+  const previousProjectToken = process.env.PROJECT_TOKEN
+  process.env.GITHUB_ACTIONS = 'true'
+  delete process.env.PROJECT_TOKEN
+  t.after(() => {
+    if (previousActions === undefined) delete process.env.GITHUB_ACTIONS
+    else process.env.GITHUB_ACTIONS = previousActions
+    if (previousProjectToken === undefined) delete process.env.PROJECT_TOKEN
+    else process.env.PROJECT_TOKEN = previousProjectToken
+  })
+
+  const result = await checkProjectConfiguration()
+
+  assert.equal(result.ok, false)
+  assert.match(result.errors[0], /PROJECT_TOKEN 未设置/)
+})
+
+test('runs the Project doctor before lifecycle work with least-privilege permissions', () => {
+  const source = readFileSync(new URL('../workflows/issue-lifecycle.yml', import.meta.url), 'utf8')
+  assert.ok(source.includes('permissions:\n  contents: read\n  issues: write\n  pull-requests: read\n'))
+  assert.ok(source.includes('PROJECT_TOKEN: ${{ secrets.DSH_PROJECT_TOKEN }}'))
+  assert.ok(source.includes('run: node .github/issue-management/policy.mjs doctor'))
+  assert.ok(source.includes('run: node .github/issue-management/policy.mjs lifecycle'))
+  assert.doesNotMatch(source, /create-github-app-token|permission-organization-projects|app-token/)
 })
 
 test('writes an empty Project Start Date with the configured field', async (t) => {
@@ -978,6 +1107,26 @@ test('fails closed when current resolving Issues need a Project token preflight 
   assert.equal(fixture.requests.length, 6)
 })
 
+test('keeps resolving-Issue validation closed when no Project token is configured', async (t) => {
+  const fixture = mockPolicyApi(t, { pull: { body: 'Fixes #2' }, issues: { 2: {} } })
+  const previousActions = process.env.GITHUB_ACTIONS
+  const previousProjectToken = process.env.PROJECT_TOKEN
+  process.env.GITHUB_ACTIONS = 'true'
+  delete process.env.PROJECT_TOKEN
+  t.after(() => {
+    if (previousActions === undefined) delete process.env.GITHUB_ACTIONS
+    else process.env.GITHUB_ACTIONS = previousActions
+    if (previousProjectToken === undefined) delete process.env.PROJECT_TOKEN
+    else process.env.PROJECT_TOKEN = previousProjectToken
+  })
+
+  await assert.rejects(
+    runPullRequestCheck({ pull_request: { number: 10 } }),
+    /PROJECT_TOKEN 未设置/,
+  )
+  assert.ok(!fixture.requests.includes('/graphql'))
+})
+
 test('performs no lifecycle requests for removed signals or title-only edits', async (t) => {
   const fixture = mockPolicyApi(t)
   for (const action of ['synchronize', 'labeled', 'unlabeled']) {
@@ -990,7 +1139,7 @@ test('performs no lifecycle requests for removed signals or title-only edits', a
   assert.deepEqual(fixture.requests, [])
 })
 
-test('keeps trusted preflight before token minting and required policy unconditional', () => {
+test('keeps trusted preflight before Project configuration checks and required policy unconditional', () => {
   const source = readFileSync(new URL('../workflows/issue-policy.yml', import.meta.url), 'utf8')
   const job = source.slice(source.indexOf('  policy:'))
   assert.ok(job.includes('    name: Issue policy'))
@@ -1007,8 +1156,18 @@ test('keeps trusted preflight before token minting and required policy unconditi
   assert.ok(steps[1].includes('if [ -f .github/issue-management/selective-preflight.json ]; then'))
   assert.doesNotMatch(steps[1], /secrets\.|PROJECT_TOKEN|if:/)
   assert.ok(steps[2].includes("if: ${{ steps.preflight.outputs.needs-project == 'true' }}"))
-  assert.ok(steps[2].includes('permission-organization-projects: read'))
-  assert.ok(steps[3].includes('PROJECT_TOKEN: ${{ steps.app-token.outputs.token }}'))
+  assert.ok(steps[2].includes('PROJECT_TOKEN: ${{ secrets.DSH_PROJECT_READ_TOKEN || secrets.DSH_PROJECT_TOKEN }}'))
+  assert.ok(
+    steps[2].includes(
+      'run: |\n          if [ -z "${PROJECT_TOKEN}" ]; then\n            echo "::warning::Project automation is not configured for this repository; pull-request validation continues without Project fields."\n            exit 0\n          fi\n          node .github/issue-management/policy.mjs doctor\n',
+    ),
+  )
+  assert.doesNotMatch(steps[2], /policy\.mjs doctor \|\|/)
+  const lifecycle = readFileSync(new URL('../workflows/issue-lifecycle.yml', import.meta.url), 'utf8')
+  assert.ok(lifecycle.includes('run: node .github/issue-management/policy.mjs doctor'))
+  assert.doesNotMatch(lifecycle, /policy\.mjs doctor \|\||::warning::Project automation/)
+  assert.doesNotMatch(source, /create-github-app-token|permission-organization-projects|app-token/)
+  assert.ok(steps[3].includes('PROJECT_TOKEN: ${{ secrets.DSH_PROJECT_READ_TOKEN || secrets.DSH_PROJECT_TOKEN }}'))
   assert.ok(steps[3].includes('run: node .github/issue-management/policy.mjs pr'))
   assert.ok(steps[3].includes("if: ${{ steps.preflight.outputs.legacy-automated != 'true' }}"))
 })
@@ -1017,7 +1176,7 @@ test('runs trusted rollout selection with absent and present capability markers'
   const directory = mkdtempSync(join(tmpdir(), 'dsh-policy-rollout-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const source = readFileSync(new URL('../workflows/issue-policy.yml', import.meta.url), 'utf8')
-  const script = source.split('        run: |\n')[1].split('      - name: Create Project read token')[0]
+  const script = source.split('        run: |\n')[1].split('      - name: Check Project configuration')[0]
     .split('\n').map((line) => line.slice(10)).join('\n')
   assert.deepEqual(JSON.parse(readFileSync(new URL('./selective-preflight.json', import.meta.url), 'utf8')), { version: 1 })
   const cases = [
@@ -1123,7 +1282,7 @@ test('reads policy snapshots in reference order and only resolving Project prior
     references: { all: [2, 4], resolving: [2], related: [4] },
     issues: new Map([[2, { priority: 'P1' }], [4, { priority: null }]]),
   })
-  const repo = '/repos/deepseek-harness/deepseek-harness'
+  const repo = '/repos/4478sc/DSH_Linux'
   assert.deepEqual(fixture.requests, [
     repo + '/pulls/10',
     repo + '/pulls/10/requested_reviewers',
@@ -1147,7 +1306,7 @@ test('reads lifecycle references for draft Bot PRs without review or Project req
     issues: new Map([[2, { priority: null }], [4, { priority: null }]]),
     createdAt: '2026-08-27T16:00:00Z',
   })
-  const repo = '/repos/deepseek-harness/deepseek-harness'
+  const repo = '/repos/4478sc/DSH_Linux'
   assert.deepEqual(fixture.requests, [repo + '/pulls/10', repo + '/issues/2', repo + '/issues/4'])
   assert.deepEqual(fixture.output, [])
 })
