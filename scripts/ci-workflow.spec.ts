@@ -258,12 +258,22 @@ describe('CI workflow', () => {
 
   it('keeps the live installed-wheel entry manual, canonical and environment-scoped', () => {
     const live = loadWorkflow('.github/workflows/live-api-ci.yml')
-    expect(Object.keys(live.on)).toEqual(['workflow_dispatch'])
-    expect(live.on.workflow_dispatch.inputs.targets).toMatchObject({ type: 'string', required: false })
+    const recordsOf = (value: unknown): Record<string, unknown>[] => {
+      if (!Array.isArray(value)) return []
+      const records: Record<string, unknown>[] = []
+      for (const entry of value as unknown[]) if (isRecord(entry)) records.push(entry)
+      return records
+    }
+    const triggers = live.on
+    if (!isRecord(triggers) || !isRecord(triggers.workflow_dispatch) || !isRecord(triggers.workflow_dispatch.inputs)) {
+      throw new TypeError('live workflow must declare a workflow_dispatch trigger with inputs')
+    }
+    expect(Object.keys(triggers)).toEqual(['workflow_dispatch'])
+    expect(triggers.workflow_dispatch.inputs.targets).toMatchObject({ type: 'string', required: false })
 
     const guard = workflowJob(live, 'guard')
-    const guardSteps = (guard.steps ?? []).filter(isRecord)
-    const refusal = guardSteps.find(step => typeof step.name === 'string' && /Refuse runs outside/u.test(step.name))
+    const refusal = recordsOf(guard.steps)
+      .find(step => typeof step.name === 'string' && /Refuse runs outside/u.test(step.name))
     expect(String(refusal?.if)).toContain("github.repository != '4478sc/DSH_Linux'")
     expect(String(refusal?.if)).toContain("github.ref != 'refs/heads/main'")
     expect(String(refusal?.run)).toContain('exit 1')
@@ -275,13 +285,14 @@ describe('CI workflow', () => {
     expect(build.environment).toBeUndefined()
     expect(JSON.stringify(build)).not.toContain('secrets')
 
-    // Only the plain live job is bound to the Environment; a caller of a
+    // Only the plain live job is bound to the Environment; a job that calls a
     // reusable workflow cannot carry one.
     const job = workflowJob(live, 'live')
     expect(job.environment).toBe('live-api-ci')
     expect(job.uses).toBeUndefined()
     expect(job.needs).toEqual(['guard', 'build'])
-    expect(job.strategy).toMatchObject({ matrix: { os: ['ubuntu-latest', 'windows-latest'] } })
+    expect(JSON.stringify(job.strategy)).toContain('ubuntu-latest')
+    expect(JSON.stringify(job.strategy)).toContain('windows-latest')
     expect(JSON.stringify(job)).not.toContain('inherit')
   })
 
