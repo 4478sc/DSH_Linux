@@ -267,15 +267,21 @@ describe('CI workflow', () => {
     expect(String(refusal?.if)).toContain("github.repository != '4478sc/DSH_Linux'")
     expect(String(refusal?.if)).toContain("github.ref != 'refs/heads/main'")
     expect(String(refusal?.run)).toContain('exit 1')
+    expect(guard.environment).toBeUndefined()
 
+    const build = workflowJob(live, 'build')
+    expect(build.uses).toBe('./.github/workflows/build-exe-for-python-sdk.yml')
+    expect(build.with).toMatchObject({ ci: true, live: false })
+    expect(build.environment).toBeUndefined()
+    expect(JSON.stringify(build)).not.toContain('secrets')
+
+    // Only the plain live job is bound to the Environment; a caller of a
+    // reusable workflow cannot carry one.
     const job = workflowJob(live, 'live')
     expect(job.environment).toBe('live-api-ci')
-    expect(job.needs).toBe('guard')
-    expect(job.uses).toBe('./.github/workflows/build-exe-for-python-sdk.yml')
-    expect(job.with).toMatchObject({ ci: true, live: true })
-    expect(job.secrets).toEqual({
-      DEEPSEEK_API_KEY_EXTERNAL: '${{ secrets.DEEPSEEK_API_KEY_EXTERNAL }}',
-    })
+    expect(job.uses).toBeUndefined()
+    expect(job.needs).toEqual(['guard', 'build'])
+    expect(job.strategy).toMatchObject({ matrix: { os: ['ubuntu-latest', 'windows-latest'] } })
     expect(JSON.stringify(job)).not.toContain('inherit')
   })
 
