@@ -1682,6 +1682,8 @@ describe('Issue lifecycle workflow', () => {
       },
       run: 'node .github/issue-management/policy.mjs doctor',
     })
+    expect(doctorStep?.run).not.toContain('||')
+    expect(doctorStep?.run).not.toContain('::warning::')
     expect(handleStep?.if).toBeUndefined()
     expect(lifecycle.permissions).toEqual({
       contents: 'read',
@@ -1716,8 +1718,17 @@ describe('Issue lifecycle workflow', () => {
         GITHUB_TOKEN: '${{ github.token }}',
         PROJECT_TOKEN: '${{ secrets.DSH_PROJECT_READ_TOKEN || secrets.DSH_PROJECT_TOKEN }}',
       },
-      run: 'node .github/issue-management/policy.mjs doctor',
+      run: [
+        'if [ -z "${PROJECT_TOKEN}" ]; then',
+        '  echo "::warning::Project automation is not configured for this repository; pull-request validation continues without Project fields."',
+        '  exit 0',
+        'fi',
+        'node .github/issue-management/policy.mjs doctor',
+        '',
+      ].join('\n'),
     })
+    expect(tokenStep?.run).not.toContain('||')
+    expect(tokenStep?.run).not.toContain('::error::')
     expect(tokenStep?.uses).toBeUndefined()
     expect(validateStep).toMatchObject({
       env: {
@@ -1725,6 +1736,7 @@ describe('Issue lifecycle workflow', () => {
         PROJECT_TOKEN: '${{ secrets.DSH_PROJECT_READ_TOKEN || secrets.DSH_PROJECT_TOKEN }}',
       },
     })
+    expect(validateStep?.run).toBe('node .github/issue-management/policy.mjs pr')
     expect(JSON.stringify(policy)).not.toContain('create-github-app-token')
   })
 })

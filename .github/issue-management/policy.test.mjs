@@ -1107,6 +1107,26 @@ test('fails closed when current resolving Issues need a Project token preflight 
   assert.equal(fixture.requests.length, 6)
 })
 
+test('keeps resolving-Issue validation closed when no Project token is configured', async (t) => {
+  const fixture = mockPolicyApi(t, { pull: { body: 'Fixes #2' }, issues: { 2: {} } })
+  const previousActions = process.env.GITHUB_ACTIONS
+  const previousProjectToken = process.env.PROJECT_TOKEN
+  process.env.GITHUB_ACTIONS = 'true'
+  delete process.env.PROJECT_TOKEN
+  t.after(() => {
+    if (previousActions === undefined) delete process.env.GITHUB_ACTIONS
+    else process.env.GITHUB_ACTIONS = previousActions
+    if (previousProjectToken === undefined) delete process.env.PROJECT_TOKEN
+    else process.env.PROJECT_TOKEN = previousProjectToken
+  })
+
+  await assert.rejects(
+    runPullRequestCheck({ pull_request: { number: 10 } }),
+    /PROJECT_TOKEN 未设置/,
+  )
+  assert.ok(!fixture.requests.includes('/graphql'))
+})
+
 test('performs no lifecycle requests for removed signals or title-only edits', async (t) => {
   const fixture = mockPolicyApi(t)
   for (const action of ['synchronize', 'labeled', 'unlabeled']) {
@@ -1137,7 +1157,15 @@ test('keeps trusted preflight before Project configuration checks and required p
   assert.doesNotMatch(steps[1], /secrets\.|PROJECT_TOKEN|if:/)
   assert.ok(steps[2].includes("if: ${{ steps.preflight.outputs.needs-project == 'true' }}"))
   assert.ok(steps[2].includes('PROJECT_TOKEN: ${{ secrets.DSH_PROJECT_READ_TOKEN || secrets.DSH_PROJECT_TOKEN }}'))
-  assert.ok(steps[2].includes('run: node .github/issue-management/policy.mjs doctor'))
+  assert.ok(
+    steps[2].includes(
+      'run: |\n          if [ -z "${PROJECT_TOKEN}" ]; then\n            echo "::warning::Project automation is not configured for this repository; pull-request validation continues without Project fields."\n            exit 0\n          fi\n          node .github/issue-management/policy.mjs doctor\n',
+    ),
+  )
+  assert.doesNotMatch(steps[2], /policy\.mjs doctor \|\|/)
+  const lifecycle = readFileSync(new URL('../workflows/issue-lifecycle.yml', import.meta.url), 'utf8')
+  assert.ok(lifecycle.includes('run: node .github/issue-management/policy.mjs doctor'))
+  assert.doesNotMatch(lifecycle, /policy\.mjs doctor \|\||::warning::Project automation/)
   assert.doesNotMatch(source, /create-github-app-token|permission-organization-projects|app-token/)
   assert.ok(steps[3].includes('PROJECT_TOKEN: ${{ secrets.DSH_PROJECT_READ_TOKEN || secrets.DSH_PROJECT_TOKEN }}'))
   assert.ok(steps[3].includes('run: node .github/issue-management/policy.mjs pr'))

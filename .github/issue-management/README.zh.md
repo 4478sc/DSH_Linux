@@ -34,7 +34,7 @@ description: "面向仓库维护者的 Issue 策略强制范围、Project 访问
 - 解决型引用使用关闭关键词，如 `Fixes #123`、`Closes #123` 或 `Resolves #123`。校验期间只有解析为实际 Issue 的解决型引用需要读取 Project。PR Priority 必须匹配被解决 Issue 中的最高 Priority；带 Priority 标签的解决型 PR 要求每个被解决 Issue 均有 Priority。若所有被解决 Issue 的 Priority 均为空，PR 可以省略 Priority。
 - HTML 注释、代码围栏或行内代码中的引用不计入。跨仓库引用与指向 PR 的引用不能满足 Issue 引用要求。
 
-REST 读取使用仓库 `GITHUB_TOKEN`，工作流只授予 `contents: read`、`issues: read` 与 `pull-requests: read`。Project 校验使用独立的 `PROJECT_TOKEN`；`GITHUB_TOKEN` 无法读取个人账号拥有的 Projects v2，需要 `project` 权限并把 token 保存为 `DSH_PROJECT_TOKEN` 仓库 secret；只读的 PR 策略工作流优先使用可选的 `DSH_PROJECT_READ_TOKEN`，未设置时回退到同一个 secret。缺少所需 Project 访问权限或字段配置无效时，校验失败，而不是绕过解决型 Issue 的 Priority 检查。
+REST 读取使用仓库 `GITHUB_TOKEN`，工作流只授予 `contents: read`、`issues: read` 与 `pull-requests: read`。Project 校验使用独立的 `PROJECT_TOKEN`；`GITHUB_TOKEN` 无法读取个人账号拥有的 Projects v2，需要 `project` 权限并把 token 保存为 `DSH_PROJECT_TOKEN` 仓库 secret；只读的 PR 策略工作流优先使用可选的 `DSH_PROJECT_READ_TOKEN`，未设置时回退到同一个 secret。缺少所需 Project 访问权限或字段配置无效时，校验失败，而不是绕过解决型 Issue 的 Priority 检查。只读的 PR 策略 job 仅在未配置 Project token 时告警并跳过 doctor；一旦配置了 token，doctor 失败仍会使 job 失败。
 
 -----
 
