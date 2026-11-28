@@ -256,6 +256,29 @@ describe('CI workflow', () => {
     expect(String(builderGuard?.run)).toContain('exit 1')
   })
 
+  it('keeps the live installed-wheel entry manual, canonical and environment-scoped', () => {
+    const live = loadWorkflow('.github/workflows/live-api-ci.yml')
+    expect(Object.keys(live.on)).toEqual(['workflow_dispatch'])
+    expect(live.on.workflow_dispatch.inputs.targets).toMatchObject({ type: 'string', required: false })
+
+    const guard = workflowJob(live, 'guard')
+    const guardSteps = (guard.steps ?? []).filter(isRecord)
+    const refusal = guardSteps.find(step => typeof step.name === 'string' && /Refuse runs outside/u.test(step.name))
+    expect(String(refusal?.if)).toContain("github.repository != '4478sc/DSH_Linux'")
+    expect(String(refusal?.if)).toContain("github.ref != 'refs/heads/main'")
+    expect(String(refusal?.run)).toContain('exit 1')
+
+    const job = workflowJob(live, 'live')
+    expect(job.environment).toBe('live-api-ci')
+    expect(job.needs).toBe('guard')
+    expect(job.uses).toBe('./.github/workflows/build-exe-for-python-sdk.yml')
+    expect(job.with).toMatchObject({ ci: true, live: true })
+    expect(job.secrets).toEqual({
+      DEEPSEEK_API_KEY_EXTERNAL: '${{ secrets.DEEPSEEK_API_KEY_EXTERNAL }}',
+    })
+    expect(JSON.stringify(job)).not.toContain('inherit')
+  })
+
   it('prepares confinement before Node compatibility smokes', () => {
     const job = workflowJob(loadWorkflow('.github/workflows/ci.yml'), 'node-compat')
     if (!Array.isArray(job.steps)) throw new TypeError('Node compatibility job must define steps')

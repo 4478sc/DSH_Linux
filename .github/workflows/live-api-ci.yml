@@ -1,0 +1,58 @@
+name: Live API (installed wheel)
+
+# Manual, trusted-only entry point for the installed-wheel real API tests.
+#
+# Requirements before this can execute (maintainer action, not code):
+#   1. Create the `live-api-ci` GitHub Actions Environment on 4478sc/DSH_Linux
+#      with at least one required reviewer.
+#   2. Add the `DEEPSEEK_API_KEY_EXTERNAL` secret to that Environment (not to the
+#      repository), scoped to a CI-only key with a small spend limit.
+# Until both exist the run fails at the environment gate; it never falls back to
+# a keyless or silently skipped live run.
+#
+# Trust boundary: only 4478sc/DSH_Linux at refs/heads/main may dispatch this,
+# no pull-request event can reach it, and the key is visible only to the called
+# workflow that consumes it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: >-
+          Comma-separated pkg targets. Defaults to both trusted x64 targets.
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: require canonical main
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse runs outside 4478sc/DSH_Linux at refs/heads/main
+        if: >-
+          github.repository != '4478sc/DSH_Linux'
+          || github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::The live API suite only runs for 4478sc/DSH_Linux at refs/heads/main; this run is ${{ github.repository }}@${{ github.ref }}."
+          exit 1
+
+  live:
+    name: installed wheel live API
+    needs: guard
+    # The Environment holds the approval gate and the only copy of the key.
+    environment: live-api-ci
+    uses: ./.github/workflows/build-exe-for-python-sdk.yml
+    with:
+      targets: ${{ inputs.targets || 'node24-linux-x64,node24-win-x64' }}
+      ci: true
+      live: true
+    secrets:
+      DEEPSEEK_API_KEY_EXTERNAL: ${{ secrets.DEEPSEEK_API_KEY_EXTERNAL }}
