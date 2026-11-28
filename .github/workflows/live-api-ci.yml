@@ -1,0 +1,103 @@
+name: Live API (installed wheel)
+
+# Manual, trusted-only entry point for the installed-wheel real API tests.
+# Maintainer setup required before a run can succeed (not created by this file):
+#   1. Environment "live-api-ci" on 4478sc/DSH_Linux with a required reviewer.
+#   2. Secret DEEPSEEK_API_KEY_EXTERNAL attached to that Environment only.
+# The key is loaded by the "live" job, which is the only job bound to the
+# Environment; the guard and build jobs never see it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Comma-separated pkg targets. Defaults to both trusted x64 targets.
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: require canonical main
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse runs outside 4478sc/DSH_Linux at refs/heads/main
+        if: >-
+          github.repository != '4478sc/DSH_Linux'
+          || github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::The live API suite only runs for 4478sc/DSH_Linux at refs/heads/main; this run is ${{ github.repository }}@${{ github.ref }}."
+          exit 1
+
+  build:
+    name: offline build and wheel
+    needs: guard
+    uses: ./.github/workflows/build-exe-for-python-sdk.yml
+    with:
+      targets: ${{ inputs.targets || 'node24-linux-x64,node24-win-x64' }}
+      ci: true
+      live: false
+
+  live:
+    name: live api (${{ matrix.os }})
+    needs: [guard, build]
+    # Only this job is bound to the Environment that holds the approval gate and
+    # the only copy of DEEPSEEK_API_KEY_EXTERNAL.
+    environment: live-api-ci
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Download the wheel built by this run
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Require the key before any request
+        shell: bash
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY_EXTERNAL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
+            echo "::error::DEEPSEEK_API_KEY_EXTERNAL is empty; the live API test cannot self-skip."
+            exit 1
+          fi
+
+      - name: Install the same-run wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          wheel="$(find artifacts -name '*.whl' | head -n 1)"
+          if [ -z "$wheel" ]; then
+            echo "::error::no wheel artifact was produced by this run"
+            exit 1
+          fi
+          python -m pip install --quiet --disable-pip-version-check "$wheel"
+
+      - name: Run the installed-wheel real API scenario
+        shell: bash
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY_EXTERNAL }}
+          DEEPSEEK_BASE_URL: https://api.deepseek.com/anthropic
+        run: |
+          set -euo pipefail
+          python scripts/smoke-python-runtime.py --scenario sdk-live --installed-wheel
