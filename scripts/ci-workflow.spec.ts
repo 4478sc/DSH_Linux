@@ -5,6 +5,14 @@ import { runInNewContext } from 'node:vm'
 import * as yaml from 'js-yaml'
 import { describe, expect, it } from 'vitest'
 
+/** Narrow an unknown workflow step list to record entries without any casts. */
+const recordsOfSteps = (value: unknown): Record<string, unknown>[] => {
+  if (!Array.isArray(value)) return []
+  const records: Record<string, unknown>[] = []
+  for (const entry of value as unknown[]) if (isRecord(entry)) records.push(entry)
+  return records
+}
+
 function evaluateRunsOn(selector: unknown, context: Record<string, unknown>): unknown {
   if (typeof selector !== 'string') throw new TypeError('Runner selector must be a string')
   return runInNewContext(selector.trim().slice(3, -2), context, { timeout: 1000 })
@@ -216,14 +224,8 @@ describe('CI workflow', () => {
       default: false,
     })
 
-    const stepsOf = (value: unknown): Record<string, unknown>[] => {
-      if (!Array.isArray(value)) return []
-      const records: Record<string, unknown>[] = []
-      for (const entry of value as unknown[]) if (isRecord(entry)) records.push(entry)
-      return records
-    }
     const build = workflowJob(builder, 'build')
-    const steps = stepsOf(build.steps)
+    const steps = recordsOfSteps(build.steps)
     const liveSteps = steps.filter(step => typeof step.name === 'string'
       && /installed-wheel real API/.test(step.name))
     expect(liveSteps).toHaveLength(4)
@@ -247,7 +249,7 @@ describe('CI workflow', () => {
     // The live E2E suite never executes pull-request code.
     const e2e = workflowJob(loadWorkflow('.github/workflows/e2e.yml'), 'e2e')
     expect(e2e.if).toBe("github.event_name != 'pull_request'")
-    const e2eSteps = stepsOf(e2e.steps)
+    const e2eSteps = recordsOfSteps(e2e.steps)
     const guard = e2eSteps.find(step => step.name === 'Require the canonical repository main branch')
     expect(guard?.if).toContain("github.repository != '4478sc/DSH_Linux'")
     expect(String(guard?.run)).toContain('exit 1')
@@ -258,12 +260,6 @@ describe('CI workflow', () => {
 
   it('keeps the live installed-wheel entry manual, canonical and environment-scoped', () => {
     const live = loadWorkflow('.github/workflows/live-api-ci.yml')
-    const recordsOf = (value: unknown): Record<string, unknown>[] => {
-      if (!Array.isArray(value)) return []
-      const records: Record<string, unknown>[] = []
-      for (const entry of value as unknown[]) if (isRecord(entry)) records.push(entry)
-      return records
-    }
     const triggers = live.on
     if (!isRecord(triggers) || !isRecord(triggers.workflow_dispatch) || !isRecord(triggers.workflow_dispatch.inputs)) {
       throw new TypeError('live workflow must declare a workflow_dispatch trigger with inputs')
@@ -272,7 +268,7 @@ describe('CI workflow', () => {
     expect(triggers.workflow_dispatch.inputs.targets).toMatchObject({ type: 'string', required: false })
 
     const guard = workflowJob(live, 'guard')
-    const refusal = recordsOf(guard.steps)
+    const refusal = recordsOfSteps(guard.steps)
       .find(step => typeof step.name === 'string' && /Refuse runs outside/u.test(step.name))
     expect(String(refusal?.if)).toContain("github.repository != '4478sc/DSH_Linux'")
     expect(String(refusal?.if)).toContain("github.ref != 'refs/heads/main'")
