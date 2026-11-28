@@ -203,15 +203,27 @@ describe('CI workflow', () => {
 
   it('keeps live DeepSeek API tests behind an explicit protected-ref opt-in', () => {
     const builder = loadWorkflow('.github/workflows/build-exe-for-python-sdk.yml')
-    const callInputs = (builder.on as Record<string, any>).workflow_call.inputs
-    expect(callInputs.live).toMatchObject({ type: 'boolean', default: false })
-    expect((builder.on as Record<string, any>).workflow_dispatch.inputs.live).toMatchObject({
+    const triggerInputs = (workflow: Record<string, unknown>, event: string): Record<string, unknown> => {
+      const triggers = workflow.on
+      if (!isRecord(triggers) || !isRecord(triggers[event])) throw new TypeError(event + ' trigger must be a mapping')
+      const inputs = triggers[event].inputs
+      if (!isRecord(inputs)) throw new TypeError(event + ' trigger must declare inputs')
+      return inputs
+    }
+    expect(triggerInputs(builder, 'workflow_call').live).toMatchObject({ type: 'boolean', default: false })
+    expect(triggerInputs(builder, 'workflow_dispatch').live).toMatchObject({
       type: 'boolean',
       default: false,
     })
 
+    const stepsOf = (value: unknown): Record<string, unknown>[] => {
+      if (!Array.isArray(value)) return []
+      const records: Record<string, unknown>[] = []
+      for (const entry of value as unknown[]) if (isRecord(entry)) records.push(entry)
+      return records
+    }
     const build = workflowJob(builder, 'build')
-    const steps = (build.steps as any[]).filter(isRecord)
+    const steps = stepsOf(build.steps)
     const liveSteps = steps.filter(step => typeof step.name === 'string'
       && /installed-wheel real API/.test(step.name))
     expect(liveSteps).toHaveLength(4)
@@ -235,7 +247,7 @@ describe('CI workflow', () => {
     // The live E2E suite never executes pull-request code.
     const e2e = workflowJob(loadWorkflow('.github/workflows/e2e.yml'), 'e2e')
     expect(e2e.if).toBe("github.event_name != 'pull_request'")
-    const e2eSteps = (e2e.steps as any[]).filter(isRecord)
+    const e2eSteps = stepsOf(e2e.steps)
     const guard = e2eSteps.find(step => step.name === 'Require the canonical repository main branch')
     expect(guard?.if).toContain("github.repository != '4478sc/DSH_Linux'")
     expect(String(guard?.run)).toContain('exit 1')
