@@ -201,6 +201,41 @@ describe('CI workflow', () => {
     }
   })
 
+  it('keeps live DeepSeek API tests behind an explicit protected-ref opt-in', () => {
+    const builder = loadWorkflow('.github/workflows/build-exe-for-python-sdk.yml')
+    const callInputs = (builder.on as Record<string, any>).workflow_call.inputs
+    expect(callInputs.live).toMatchObject({ type: 'boolean', default: false })
+    expect((builder.on as Record<string, any>).workflow_dispatch.inputs.live).toMatchObject({
+      type: 'boolean',
+      default: false,
+    })
+
+    const build = workflowJob(builder, 'build')
+    const steps = (build.steps as any[]).filter(isRecord)
+    const liveSteps = steps.filter(step => typeof step.name === 'string'
+      && /installed-wheel real API/.test(step.name))
+    expect(liveSteps).toHaveLength(4)
+    for (const step of liveSteps) {
+      const condition = String(step.if)
+      expect(condition, String(step.name)).toContain('inputs.live')
+      expect(condition, String(step.name)).toContain('github.ref_protected')
+      expect(condition, String(step.name)).not.toContain('inputs.ci')
+    }
+    const preflights = liveSteps.filter(step => /Preflight/.test(String(step.name)))
+    expect(preflights).toHaveLength(2)
+    for (const step of preflights) {
+      expect(String(step.run)).toContain('DEEPSEEK_API_KEY_EXTERNAL is empty')
+    }
+
+    // Ordinary pull requests drive the offline path only.
+    const pythonRuntime = workflowJob(loadWorkflow('.github/workflows/ci-python.yml'), 'python-runtime')
+    expect(pythonRuntime.with).toMatchObject({ ci: true, live: false })
+
+    // The live E2E suite never executes pull-request code.
+    expect(workflowJob(loadWorkflow('.github/workflows/e2e.yml'), 'e2e').if)
+      .toBe("github.event_name != 'pull_request'")
+  })
+
   it('prepares confinement before Node compatibility smokes', () => {
     const job = workflowJob(loadWorkflow('.github/workflows/ci.yml'), 'node-compat')
     if (!Array.isArray(job.steps)) throw new TypeError('Node compatibility job must define steps')
